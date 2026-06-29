@@ -1,311 +1,171 @@
-//! A database migration library and CLI supporting embedded migrations written
-//! in SQL or Rust.
+//! # tern
 //!
-//! It obviously aims to support plain SQL migrations, but expands to work with
-//! migration queries written in Rust that possibly need to be built at the time
-//! of being applied, while being agnostic to the particular choice of crate for
-//! database interaction.
+//! Is a library and framework to create runnable migration applications.  A
+//! `tern` application allows ordinary, static `.sql` migrations as well as ones
+//! defined dynamically in Rust.  These migrations, and operations with them,
+//! are intrinsic to the application.  A `tern` app is created simply by using a
+//! set of macros provided by the crate.
 //!
-//! ## Executors
+//! The main interface, [`TernApp`], is what turns into a runnable application.
+//! It has two required components:
+//! 1. The set of migrations, represented by the type [`MigrationSet`].
+//! 2. A user-defined migration context that has the capability to run standard
+//!    migration operations.
 //!
-//! The [`Executor`] trait defines methods representing the minimum required to
-//! connect to a database, run migration queries, and interact with the migration
-//! history table.  Right now, `tern` supports all of the [`sqlx`][sqlx-repo]
-//! pool types via [`Pool`][sqlx-pool], which includes PostgreSQL, MySQL, and
-//! SQLite. These can be enabled via feature flag.
+//! # Usage
 //!
-//! ### Contributing
-//!
-//! Supporting more third-party crates would definitely be nice!  If one you like
-//! is not available here, please feel free to contribute, either with a PR or
-//! feature request.  Adding a new executor seems like it should not be hard.
-//! Outside of additional backend types, we are very open and happy to hear
-//! suggestions for how the project could be improved; simply open an issue with
-//! the label "enhancement".  Defects or general issues detracting from usage
-//! should also be reported in an issue, and it will be addressed immediately.
-//!
-//! ## Usage
-//!
-//! Migrations are defined in a directory within a Rust project's source.
-//! This directory can contain `.rs` and `.sql` files having names matching the
-//! regex `^V(\d+)__(\w+)\.(sql|rs)$`, e.g., `V13__create_a_table.sql` or
-//! `V5__create_a_different_table.rs`.
-//!
-//! An operation over these migrations involves validating the entire set,
-//! collecting the ones that are needed, resolving queries having a runtime
-//! dependency on a user-defined context if necessary, and then performing the
-//! operation in order.  This workflow goes by appealing to the following derive
-//! macros:
-//!
-//! * [`MigrationSource`]: Collects the migrations for use in the operation by
-//!   parsing the directory into a validated, prepared, sorted, and uniform
-//!   collection, and exposing methods to return a given subset.
-//! * [`MigrationContext`]: A type providing context to perform the operation
-//!   on the migrations passed from `MigrationSource` given some parameters.
-//!
-//! Put together, it looks like this.
-//!
-//! ```rust,no_run
-//! use tern::{MigrationSource, MigrationContext, Runner, SqlxPgExecutor};
-//!
-//! /// `$CARGO_MANIFEST_DIR/src/migrations` is a collection of migration files.
-//! /// The optional `table` attribute permits a custom location for a migration
-//! /// history table in the target database.
-//! #[derive(MigrationSource, MigrationContext)]
-//! #[tern(source = "src/migrations", table = "example")]
-//! struct Example {
-//!    // `Example` itself needs to be an executor without this annotation.
-//!    #[tern(executor_via)]
-//!     executor: SqlxPgExecutor,
-//! }
-//!
-//! let executor = SqlxPgExecutor::new("postgres://user@localhost").await.unwrap();
-//! let context = Example { executor };
-//! let mut runner = Runner::new(context);
-//! let report: tern::Report = runner.run_apply_all(false).await.unwrap();
-//! println!("migration run report: {report}");
-//! ```
-//!
-//! For more in-depth examples, see the [examples][examples-repo].
-//!
-//! ## SQL migrations
-//!
-//! Since migrations are embedded in the final executable and static SQL
-//! migrations are not Rust source, any change to a SQL migration won't force
-//! a recompilation.  The proc macro that parses these files will then not be
-//! up-to-date, and this can cause confusing issues.  To remedy, a `build.rs`
-//! file should be put in the crate root with these contents:
+//! The set of migrations is created using the `migration_source` macro:
 //!
 //! ```rust,ignore
-//! fn main() {
-//!     println!("cargo:rerun-if-changed=src/migrations/")
-//! }
+//! use crate::MyTernApp;
+//!
+//! tern::migration_source!(MyTernApp);
 //! ```
 //!
-//! ## Rust migrations
+//! This would be invoked either in the file `src/migrations/mod.rs` or
+//! `src/migrations.rs` if the migration source files were contained in the
+//! directory `src/migrations`.
 //!
-//! Migrations can be written in Rust, and these can take advantage of the
-//! arbitrary migration context to flexibly build the query at runtime.  For
-//! this to work, `MigrationSource` and `MigrationContext` get us nearly there,
-//! but the user needs to follow a couple rules and write a simple implementation
-//! of a trait to complete the requirements.
+//! In this example, `MyTernApp` is the user-defined migration context that
+//! derives `TernApp`:
 //!
-//! The first rule is that the type deriving `MigrationSource` needs to be
-//! declared in the immediate parent module of the migrations.  So if
-//! `source = "src/migrations"`, a perfect place to put the type that derives
-//! `MigrationContext` and `MigrationSource` is in `src/migrations.rs`, which
-//! would have to exist in any case. Depending on preference, the module
-//! `migrations` can also be a `mod.rs` living next to the migrations. This is
-//! required because ultimately each migration defines a module and we need to
-//! reference that module and members of it when expanding syntax.  The simplest
-//! way is to assume this module hierarchy.
+//! ```rust,standalone_crate
+//! # mod migrations {
+//! #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/_docs/migrations/mod.rs"));
+//! # }
+//! use tern::executor::SqlxSqliteExecutor;
+//! use tern::{TernApp, TernResult};
 //!
-//! The other requirement is that there needs to be a struct that is called
-//! `TernMigration` in any Rust migration source file, and that it derives a
-//! third macro, `Migration`.  `Migration` doesn't contribute much, but the
-//! struct deriving it is still needed because of another implementation detail
-//! of the macros: we need a way for the `Migration` macro to share data with the
-//! other two macros, the alternative being to parse the entire token stream of a
-//! Rust source file in the course of `MigrationSource` performing its duties,
-//! clearly a less appealing option.
+//! #[derive(TernApp)]
+//! #[tern(source = crate::migrations, table = "__my_app_migration_history")]
+//! pub struct MyTernApp {
+//!     #[tern(executor_via)]
+//!     exec: SqlxSqliteExecutor,
+//!     // Some particular value to use in building or running migrations.
+//!     some_value: Option<String>,
+//! }
 //!
-//! This `TernMigration` is needed because the last thing that's required is a
-//! user-defined method on it that provides instructions for how to build its
-//! query using the migration context.
+//! impl MyTernApp {
+//!     pub async fn new<T: Into<String>>(value: T) -> TernResult<Self> {
+//!         Ok(Self {
+//!             exec: SqlxSqliteExecutor::new(":memory:").await?,
+//!             some_value: Some(value.into()),
+//!         })
+//!     }
+//! }
+//! # fn main() {}
+//! ```
 //!
-//! ```rust,no_run
-//! use tern::{Query, QueryBuilder, Migration};
-//! use tern::error::TernResult;
+//! The `source` attribute is the path to the module containing the
+//! `migration_source` reference.  Optionally, the `schema` and `table`
+//! attributes can be used to specify where the migration history table should
+//! be created.
 //!
-//! use super::Example;
+//! Hand this to the [`Tern`] container to create a runnable value:
 //!
-//! /// Use the optional macro attribute `#[tern(no_transaction)]` to avoid
-//! /// running this in a database transaction.
-//! #[derive(Migration)]
-//! pub struct TernMigration;
+//! ```rust,standalone_crate
+//! # mod migrations {
+//! #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/_docs/migrations/mod.rs"));
+//! # }
+//! # mod my_tern_app {
+//! #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/_docs/my_tern_app.rs"));
+//! # }
+//! use my_tern_app::MyTernApp;
+//! use tern::Tern;
+//! use tern::operation::ApplyArgs;
 //!
-//! impl QueryBuilder for TernMigration {
-//!     /// The custom-defined migration context.
-//!     type Ctx = Example;
+//! #[tokio::main]
+//! async fn main() {
+//!     let app = MyTernApp::new("blah").await.unwrap();
+//!     let tern = Tern::new(app);
 //!
-//!     /// When `await`ed, this should produce a valid SQL query wrapped by
-//!     /// `Query`.  This is what will run against the database.
-//!     async fn build(&self, ctx: &mut Self::Ctx) -> TernResult<Query> {
-//!         // Really anything can happen here.  It just depends on what
-//!         // `Self::Ctx` can do.
-//!         let sql = "SELECT 1;";
-//!         let query = Query::new(sql);
-//!         Ok(query)
+//!     // Create the migration history table if it doesn't exist:
+//!     tern.create_history_table().await.unwrap();
+//!
+//!     // Apply all unapplied migrations:
+//!     let args = ApplyArgs::new().all();
+//!
+//!     // Run this operation and print the results:
+//!     match tern.apply(args).await {
+//!         Ok(success) => println!("{success}"),
+//!         Err(e) => {
+//!             println!("error: {e}");
+//!             std::process::exit(1);
+//!         }
 //!     }
 //! }
 //! ```
 //!
-//! ## Reversible migrations
+//! # Migrations
 //!
-//! As of now, the official stance is to not support an up-down style of
-//! migration set, the philosophy being that down migrations are not that useful
-//! in practice and introduce problems just as they solve others. The section
-//! "Important Notes" in [this][flyway-undo] flyway documentation summarizes our
-//! feelings well.
+//! The `migration_source` macro turns a directory of migration files into the
+//! `MigrationSet` value needed by a `tern` application.  This directory may
+//! contain a mix of `.sql` and `.rs` files that adhere to the following
+//! conventions:
+//! - Filenames must match the regex pattern `^(V|U|D)(\d+)__(\w+)\.(sql|rs)$`.
+//! - The version numbers in the filenames form a contiguous set of integers
+//!   starting at 1.
+//! - All migrations start with V or all migrations come in U/D pairs sharing
+//!   the same version and name.
 //!
-//! ## Database transactions
+//! See the [migration] documentation for more.
 //!
-//! By default, a migration and its accompanying schema history table update are
-//! ran together in a database transaction.  Sometimes this is not desirable and
-//! other times it is not even allowed.  For instance, in postgres you cannot
-//! create an index `CONCURRENTLY` in a transaction.  To give the user the option,
-//! `tern` understands certain annotations and will not run that migration in a
-//! database transaction if they are present.
+//! # Feature flags
 //!
-//! For a SQL migration:
+//! `tern` has several feature flags that enable different functionality.
 //!
-//! ```sql
-//! -- tern:noTransaction is the annotation for SQL.  It needs to be found
-//! -- somewhere on the first line of the file.
-//! CREATE INDEX CONCURRENTLY IF NOT EXISTS blah ON whatever;
-//! ```
+//! - Enabling migration executors:
+//!   * `sqlx_mysql`: Enable `tern::executor::SqlxMySqlExecutor`.
+//!   * `sqlx_postgres`: Enable `tern::executor::SqlxPgExecutor`.
+//!   * `sqlx_sqlite`: Enable `tern::executor::SqlxSqliteExecutor`.
+//! - `cli`: Integration with `clap` -- see the [documentation][mod-cli].
+//! - `testing`: Enable testing utilities -- see the [documentation][mod-test].
 //!
-//! For a Rust migration:
-//!
-//! ```rust,no_run
-//! use tern::Migration;
-//!
-//! /// Don't run this in a transaction.
-//! #[derive(Migration)]
-//! #[tern(no_transaction)]
-//! pub struct TernMigration;
-//! ```
-//!
-//! For non-transactional queries, a migration file that has more than one SQL
-//! statement needs to be split into individual statements to send to the
-//! database separately, otherwise an engine will see one prepared statement and
-//! automatically choose to run it in a transaction.
-//!
-//! But parsing SQL is hard, so if there are issues with how `tern` splits your
-//! migration file, you can try to give `tern` a hint as to what dialect it's
-//! dealing with:
-//!
-//! ```sql
-//! -- tern:noTransaction,postgres
-//! -- With this annotation, the file will be assumed to contain PostgreSQL
-//! -- syntax.  Other accepted values are: `mysql`, `sqlite`.  The default is
-//! -- is postgres.
-//! ```
-//!
-//! You can also try to remove parts that are problematic, e.g., atypical use of
-//! of commenting, particularly block comments. If the issue still persisist,
-//! please open a bug ticket.
-//!
-//! ## CLI
-//!
-//! With the feature flag "cli" enabled the type [`App`] is exported, which is a
-//! CLI wrapping `Runner` methods that can be imported into your own migration
-//! project to turn it into a CLI, provided that the migration context has an
-//! implementation of [`ContextOptions`] which simply says how to create the
-//! context from a connection string.
-//!
-//! ```terminal
-//! > $ my-migration-project --help
-//! Usage: my-migration-project <COMMAND>
-//!
-//! Commands:
-//!   migrate  Operations on the set of migration files
-//!   history  Operations on the table storing the history of these migrations
-//!   help     Print this message or the help of the given subcommand(s)
-//!
-//! Options:
-//! -h, --help  Print help
-//!
-//! > $ my-migration-project migrate --help
-//! Operations on the set of migration files
-//! Usage: my-migration-project migrate <COMMAND>
-//!
-//! Commands:
-//!   apply         Run the apply operation for a specific range of unapplied migrations
-//!   apply-all     Run any available unapplied migrations
-//!   soft-apply    Insert migrations into the history table without applying them
-//!   list-applied  List previously applied migrations
-//!   new           Create a migration with the description and an auto-selected version
-//!   help          Print this message or the help of the given subcommand(s)
-//!
-//! Options:
-//! -h, --help  Print help
-//!
-//! > $ my-migration-project history --help
-//! Operations on the table storing the history of these migrations
-//!
-//! Usage: my-migration-project history <COMMAND>
-//!
-//! Commands:
-//!   init        Create the schema history table
-//!   drop        Drop the schema history table
-//!   help        Print this message or the help of the given subcommand(s)
-//!
-//! Options:
-//!   -h, --help  Print help
-//! ```
-//!
-//! [`MigrationSource`]: crate::tern_derive::MigrationSource
-//! [`MigrationContext`]: crate::tern_derive::MigrationContext
-//! [`Migration`]: crate::tern_derive::Migration
-//! [`Executor`]: crate::Executor
-//! [`Runner`]: crate::Runner
-//! [examples-repo]: https://github.com/quasi-coherent/tern/tree/master/examples
-//! [sqlx-repo]: https://github.com/launchbadge/sqlx
-//! [sqlx-pool]: https://docs.rs/sqlx/0.8.3/sqlx/struct.Pool.html
-//! [`QueryBuilder`]: crate::QueryBuilder
-//! [flyway-undo]: https://documentation.red-gate.com/fd/migrations-184127470.html#Migrations-UndoMigrations
-//! [`App`]: crate::App
-//! [`ContextOptions`]: crate::ContextOptions
+//! [`MigrationSet`]: crate::migration::MigrationSet
+//! [`MigrationExecutor`]: crate::executor::MigrationExecutor
+//! [mod-cli]: crate::run::cli
+//! [mod-test]: crate::testing
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
+pub use tern_core::context::MigrationContext;
+pub use tern_core::error::{self as error, TernError, TernResult};
+pub use tern_core::{AppOptions, TernApp};
 
-#[doc(inline)]
-pub use tern_core::error::{self, DatabaseError, Error, TernResult};
+pub mod executor;
 
-#[doc(inline)]
-pub use tern_core::migration::{
-    self, Executor, Migration, MigrationContext, MigrationSet, MigrationSource,
-    Query, QueryBuilder,
-};
+pub mod migration;
+pub use migration::{Migration, Query};
 
-#[doc(inline)]
-pub use tern_core::runner::{self, MigrationResult, Report, Runner};
+pub mod operation;
 
-#[cfg(feature = "sqlx_mysql")]
-#[cfg_attr(docsrs, doc(cfg(feature = "sqlx_mysql")))]
-#[doc(inline)]
-pub use tern_core::executor::sqlx_backend::mysql::SqlxMySqlExecutor;
-
-#[cfg(feature = "sqlx_postgres")]
-#[cfg_attr(docsrs, doc(cfg(feature = "sqlx_postgres")))]
-#[doc(inline)]
-pub use tern_core::executor::sqlx_backend::postgres::SqlxPgExecutor;
-
-#[cfg(feature = "sqlx_sqlite")]
-#[cfg_attr(docsrs, doc(cfg(feature = "sqlx_sqlite")))]
-#[doc(inline)]
-pub use tern_core::executor::sqlx_backend::sqlite::SqlxSqliteExecutor;
-
-pub mod executor {
-    #[cfg(feature = "sqlx_mysql")]
-    pub use super::SqlxMySqlExecutor;
-    #[cfg(feature = "sqlx_postgres")]
-    pub use super::SqlxPgExecutor;
-    #[cfg(feature = "sqlx_sqlite")]
-    pub use super::SqlxSqliteExecutor;
-}
-
-#[doc(hidden)]
-pub mod future {
-    pub use tern_core::future::{BoxFuture, Future};
-}
-
+mod run;
+pub use run::Tern;
 #[cfg(feature = "cli")]
 #[cfg_attr(docsrs, doc(cfg(feature = "cli")))]
 #[doc(inline)]
-pub use tern_cli::{App, ContextOptions};
+pub use run::cli::{self as cli, TernCli};
 
 #[doc(hidden)]
 extern crate tern_derive;
+pub use tern_derive::{Migration, TernApp, migration_source};
+#[cfg(feature = "testing")]
+#[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
+pub use tern_derive::{TernTest, test};
 
-pub use tern_derive::{Migration, MigrationContext, MigrationSource};
+#[cfg(feature = "testing")]
+pub mod testing;
+
+// Symbols needed by proc macros.
+#[doc(hidden)]
+pub mod private {
+    pub use futures_core::future::BoxFuture;
+    pub use tern_core::context::{ConnStr, HistoryRelid, MigrationContext};
+    pub use tern_core::error::TernResult;
+    pub use tern_core::migration::MigrationId;
+    pub use tern_core::migration::migration_set::{
+        MigrationSet, MigrationSetBuilder,
+    };
+    pub use tern_core::migration::resolve::{DynamicMigration, ResolveQuery};
+    pub use tern_core::query::Query;
+    pub use tern_core::{AppOptions, TernApp};
+}

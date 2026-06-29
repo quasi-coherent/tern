@@ -1,44 +1,46 @@
-{ inputs, ... }:
 {
-  imports = [
-    inputs.treefmt-nix.flakeModule
-    inputs.actions-nix.flakeModules.default
-
-    ./ci
-    ./crate.nix
-    ./lib.nix
-    ./shells.nix
-  ];
+  imports = [ ./perSystem.nix ];
 
   perSystem =
     {
-      lib,
+      config,
       pkgs,
       self',
       ...
     }:
     {
-      apps.default = {
-        meta = "Format project source";
-        program = pkgs.writeShellApplication {
-          name = "fmtt";
-          text = ''${lib.getExe self'.formatter} "$@"'';
+      apps = {
+        open-rustdocs = {
+          program = pkgs.writeShellApplication {
+            name = "open-rustdocs";
+            text = ''
+              ${pkgs.static-web-server}/bin/static-web-server \
+                --host 127.0.0.1 \
+                --port 47292 \
+                --root ${self'.packages.ternDocs}/share/doc \
+                --log-level info
+            '';
+          };
         };
-      };
 
-      treefmt = {
-        projectRootFile = "flake.nix";
-        programs = {
-          rustfmt.enable = true;
-          nixfmt.enable = true;
-          typos.enable = true;
-        };
-        settings.formatter.rustfmt = {
-          options = [
-            "--config-path"
-            "rustfmt.toml"
-          ];
-        };
+        dot-github =
+          let
+            inherit (config.githubActions) workflowsDir;
+          in
+          {
+            program = pkgs.writeShellApplication {
+              name = "dot-github";
+              runtimeInputs = [
+                pkgs.coreutils
+                pkgs.git
+              ];
+              text = ''
+                prj="$(git rev-parse --show-toplevel)"
+                rm -rf "$prj/.github/workflows" && mkdir -p "$prj/.github/workflows"
+                cp -R --no-preserve=mode ${workflowsDir}/* "$prj/.github/workflows/"
+              '';
+            };
+          };
       };
     };
 }
