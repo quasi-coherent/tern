@@ -1,68 +1,109 @@
 [workspace]
-members = [
-  ".",
-  "tern-core",
-  "tern-cli",
-  "tern-derive",
-]
-default-members = ["tern-core", "tern-cli", "tern-derive"]
-exclude = []
+
+members = [".", "tern-core", "tern-derive", "tern-executor"]
+default-members = ["."]
+
+[workspace.metadata.crane]
+name = "tern"
 
 [workspace.package]
-version = "3.1.6"
-license = "MIT OR Apache-2.0"
-edition = "2021"
 repository = "https://github.com/quasi-coherent/tern"
-keywords = ["embedded", "database", "migrations", "postgres", "mysql", "sqlite"]
-categories = ["database"]
-authors = ["Daniel Donohue <d.michael.donohue@gmail.com>"]
-rust-version = "1.85.1"
+license = "MIT OR Apache-2.0"
+edition = "2024"
+rust-version = "1.94.0"
+
+[workspace.dependencies]
+tern-core = { version = "=4.0.0-rc1", path = "tern-core" }
+tern-derive = { version = "=4.0.0-rc1", path = "tern-derive" }
+tern-executor = { version = "=4.0.0-rc1", path = "tern-executor" }
+
+chrono = { version = "0.4.44", features = ["serde"] }
+clap = { version = "4.6.1", features = ["derive", "env"] }
+console = "0.16.3"
+futures-core = "0.3.34"
+nom = "8.0.0"
+nom-query = "0.1.1"
+regex = "1.12.3"
+thiserror = "2.0"
+tokio = { version = "1.0", default-features = false }
+tracing = { version = "0.1.45", features = ["log"] }
+url = "2.5.9"
+
+[workspace.dependencies.sqlx]
+default-features = false
+features = ["chrono", "macros"]
+version = "0.9.1"
 
 [package]
 name = "tern"
-readme = "README.md"
+version = "4.0.0-rc1"
 description = "Embedded database migrations in SQL or Rust."
-version.workspace = true
+readme = "README.md"
+authors = ["Daniel Donohue <d.michael.donohue@gmail.com>"]
+keywords = ["database", "migrations", "postgres", "mysql", "sqlite"]
+categories = ["database"]
+repository.workspace = true
 license.workspace = true
 edition.workspace = true
-authors.workspace = true
-repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "tern"
+path = "src/lib.rs"
 
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-cli = ["tern-cli"]
+default = ["cli"]
 
-sqlx_postgres = ["tern-core/sqlx_postgres"]
-sqlx_mysql = ["tern-core/sqlx_mysql"]
-sqlx_sqlite = ["tern-core/sqlx_sqlite"]
+cli = ["dep:clap"]
+testing = ["tokio/rt", "tern-executor/testing"]
 
-[workspace.dependencies]
-tern = { version = "=3.1.6", path = "." }
-tern-core = { version = "=3.1.6", path = "tern-core" }
-tern-cli = { version = "=3.1.6", path = "tern-cli" }
-tern-derive = { version = "=3.1.6", path = "tern-derive" }
-
-log = "0.4.29"
-regex = "1.12.3"
-sqlx = { version = "0.8.6", default-features = false }
+_sqlx = ["dep:sqlx", "tern-core/sqlx"]
+sqlx_mysql = ["_sqlx", "tern-executor/sqlx_mysql"]
+sqlx_postgres = ["_sqlx", "tern-executor/sqlx_postgres"]
+sqlx_sqlite = ["_sqlx", "tern-executor/sqlx_sqlite"]
 
 [dependencies]
 tern-core = { workspace = true }
-tern-cli = { workspace = true, optional = true }
 tern-derive = { workspace = true }
+tern-executor = { workspace = true }
+
+chrono = { workspace = true }
+clap = { workspace = true, optional = true }
+console = { workspace = true }
+futures-core = { workspace = true }
+sqlx = { workspace = true, optional = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+tracing = { workspace = true }
+url = { workspace = true }
 
 [dev-dependencies]
-anyhow = "1.0"
-env_logger = "0.11.10"
-tokio = { version = "1.0", default-features = false }
+simplelog = "0.12.2"
+sqlx = { workspace = true, features = ["runtime-tokio"] }
+tern = { path = ".", features = [
+  "testing",
+  "sqlx_mysql",
+  "sqlx_sqlite",
+  "sqlx_postgres",
+] }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [[example]]
 name = "simple"
-required-features = ["cli", "sqlx_postgres"]
 
 [[example]]
-name = "dynamic-query"
-required-features = ["cli", "sqlx_postgres"]
+name = "partition"
+
+[[test]]
+name = "pg"
+
+[[test]]
+name = "mysql"
+
+[[test]]
+name = "sqlite"

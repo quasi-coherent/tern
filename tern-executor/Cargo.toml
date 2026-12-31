@@ -1,0 +1,39 @@
+[package]
+name = "tern-executor"
+version = "4.0.0-rc1"
+description = "Database integrations for `tern` migration tooling."
+readme = "README.md"
+authors = ["Daniel Donohue <d.michael.donohue@gmail.com>"]
+keywords = ["database", "migrations", "postgres", "mysql", "sqlite"]
+categories = ["database"]
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "tern_executor"
+path = "src/lib.rs"
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+
+_sqlx = ["dep:sqlx", "tern-core/sqlx"]
+sqlx_mysql = ["_sqlx", "sqlx/mysql"]
+sqlx_postgres = ["_sqlx", "sqlx/postgres"]
+sqlx_sqlite = ["_sqlx", "sqlx/sqlite"]
+
+testing = ["dep:futures-core", "dep:tokio", "tokio/rt"]
+
+[dependencies]
+chrono = { workspace = true }
+futures-core = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+tern-core = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, optional = true }
+tracing = { workspace = true }
+url = { workspace = true }

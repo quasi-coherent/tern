@@ -1,151 +1,158 @@
-//! Error type for migration operations.
-use crate::migration::{Migration, MigrationId};
-use crate::runner::{MigrationResult, Report};
-
+//! Error interface for `tern`.
 use std::error::Error as StdError;
+use std::fmt::Display;
 
-/// Alias for a result whose error type is [`Error`].
-pub type TernResult<T> = Result<T, Error>;
-type BoxDynError = Box<dyn StdError + Send + Sync + 'static>;
+use crate::migration::MigrationId;
 
-/// All the ways the lifecycle of applying migrations
-/// can end in failure.
+/// Alias for a result whose error type is [`TernError`].
+pub type TernResult<T> = Result<T, TernError>;
+
+/// Main error type.
+///
+/// `TernError` contains all the ways the lifecycle of applying migrations can
+/// end in failure.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum Error {
-    /// An error that came from applying migrations.
-    #[error("error applying migrations {0}")]
-    Execute(#[source] BoxDynError),
-    /// Error from one migration.
-    #[error("error applying migration: {{name: {1}, no_tx: {2}}}: {0}")]
-    ExecuteMigration(#[source] BoxDynError, MigrationId, bool),
-    /// An error resolving the query before applying.
-    /// Can be used as a fallthrough to map arbitrary error types to when
-    /// implementing `QueryBuilder`.
-    #[error("runtime could not resolve query: {0}")]
-    ResolveQuery(String),
+pub enum TernError {
+    /// Error returned during the migration.
+    #[error("error returned from migration operation: {0}")]
+    Migration(#[source] Box<dyn MigrationError>),
+
+    /// Error from an inner executor type.
+    #[error(transparent)]
+    Executor(Box<dyn StdError + Send + Sync>),
+
+    /// Errors encountered while building a query.
+    #[error("builder operation failed: {0}")]
+    QueryBuilder(String),
+
     /// Error processing a migration source.
     #[error("could not parse migration query: {0}")]
-    Sql(#[from] std::fmt::Error),
-    /// Error parsing a SQL source into statements.
-    #[error("error splitting statement {1}: {0}")]
-    Split(std::io::Error, usize),
+    Sql(#[from] std::io::Error),
+
+    /// There was an error while using the history table.
+    #[error("error using history table: {0}")]
+    History(&'static str),
+
     /// Local migration source has fewer migrations than the history table.
     #[error(
         "missing source: {local} migrations found but {history} have been applied: {msg}"
     )]
-    MissingSource { local: i64, history: i64, msg: String },
-    /// The source migrations and the history are not synchronized in a way that
-    /// is expected.
-    #[error("inconsistent source: {msg}: {at_issue:?}")]
-    OutOfSync { at_issue: Vec<MigrationId>, msg: String },
+    MissingSource {
+        /// The version in local source.
+        local: i64,
+        /// The version in the database.
+        history: i64,
+        /// Description of the error.
+        msg: String,
+    },
+
+    /// Found a duplicate migration in the source.
+    #[error("migration version {0} already exists")]
+    Duplicate(i64),
+
+    /// The source migration versions are problematic for some reason.
+    #[error("inconsistent migration source: {msg}: {at_issue:?}")]
+    OutOfSync {
+        /// The IDs of migrations that are problematic.
+        at_issue: Vec<MigrationId>,
+        /// Description of the error.
+        msg: String,
+    },
+
     /// The options passed are not valid.
-    #[error("invalid parameter for the operation requested: {0}")]
+    #[error("invalid options: {0}")]
     Invalid(String),
-    /// An error occurred, resulting in a partial migration run.
-    #[error("migration could not complete: {source}, partial report: {report}")]
-    Partial { source: BoxDynError, report: Report },
+
+    /// Failed operation.
+    #[error("operation failed with migration {id}: {message}")]
+    Op {
+        /// The error message.
+        message: String,
+        /// The ID of the failed migration.
+        id: MigrationId,
+    },
+
+    /// Failed sending statement.
+    #[error("operation failed on statement {idx}: {message}")]
+    Statement {
+        /// The error message.
+        message: String,
+        /// The index of the statement that failed.
+        idx: u32,
+    },
+
+    /// Mixed simple and up/down migrations are not permitted.
+    #[error("up/down migrations cannot be mixed with simple migrations")]
+    MixedType,
 }
 
-impl Error {
-    pub fn to_resolve_query_error<E>(e: E) -> Self
-    where
-        E: std::fmt::Display,
-    {
-        Self::ResolveQuery(e.to_string())
+impl TernError {
+    pub(crate) fn op<E: Display>(e: E, id: &MigrationId) -> Self {
+        Self::Op { message: e.to_string(), id: id.clone() }
     }
 
-    pub(crate) fn split_err(idx: usize) -> impl FnMut(std::io::Error) -> Self {
-        move |e| Self::Split(e, idx)
+    pub(crate) fn stat<E: Display>(e: E, idx: u32) -> Self {
+        Self::Statement { message: e.to_string(), idx }
+    }
+
+    /// From an executor error.
+    pub fn exec_err<E: StdError + Send + Sync + 'static>(e: E) -> Self {
+        Self::Executor(Box::new(e))
     }
 }
 
-/// Converting a result with a generic `std::error::Error` to one with this
-/// crate's error type.
+impl StdError for Box<dyn MigrationError> {}
+
+/// An error that was returned during the course of a migration run.
+pub trait MigrationError: StdError + Send + Sync + 'static {
+    /// Primary human-readable error message.
+    fn message(&self) -> String;
+
+    /// Returns the kind of error, if supported.
+    fn kind(&self) -> ErrorKind;
+}
+
+impl<E: MigrationError> From<E> for TernError {
+    fn from(value: E) -> Self {
+        Self::Migration(Box::new(value))
+    }
+}
+
+/// The error kind.
 ///
-/// The `*_migration_result` methods allow attaching a migration to the error,
-/// such as the one being handled when the error occurred.  The `with_report`
-/// method allows attaching a slice of `MigrationResult` to the error to show
-/// what collection of the migration set did succeed in being applied before the
-/// error was encountered.
-pub trait DatabaseError<T, E> {
-    /// Convert `E` to an [`Error`].
-    fn tern_result(self) -> TernResult<T>;
-
-    /// Same as `tern_result` but discard the returned value.
-    fn void_tern_result(self) -> TernResult<()>;
-
-    /// Convert `E` to an [`Error`] that has a given migration in the error
-    /// type's source.
-    fn tern_migration_result<M: Migration + ?Sized>(
-        self,
-        migration: &M,
-    ) -> TernResult<T>;
-
-    /// Same as `tern_migration_result` but discard the returned value.
-    fn void_tern_migration_result<M: Migration + ?Sized>(
-        self,
-        migration: &M,
-    ) -> TernResult<()>;
-
-    /// Attach an array of `MigrationResult`, representing a partially successful
-    /// migration operation, to the error.
-    fn with_report(self, report: &[MigrationResult]) -> TernResult<T>;
+/// This enum is to be used to identify common categories of error.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub enum ErrorKind {
+    /// Error that occurred during migration source validation.
+    Validation,
+    /// Error coming from the underlying [`MigrationExecutor`].
+    ///
+    /// [`MigrationExecutor`]: crate::executor::MigrationExecutor
+    Executor,
+    /// Error that occurred during some administrative operation.
+    Admin,
+    /// Error coming from a custom context.
+    Custom,
+    /// Error during a migration operation.
+    Ops,
+    /// Other.
+    #[default]
+    Other,
 }
 
-impl<T, E> DatabaseError<T, E> for Result<T, E>
-where
-    E: StdError + Send + Sync + 'static,
-{
-    fn void_tern_result(self) -> TernResult<()> {
-        match self {
-            Err(e) => Err(Error::Execute(Box::new(e))),
-            _ => Ok(()),
-        }
-    }
+/// Utility to append an available migration ID to the error.
+pub trait ResultWithId<T> {
+    /// `TernResult` with error having the ID of the failed migration.
+    fn map_err_id(self, id: &MigrationId) -> TernResult<T>;
+}
 
-    fn void_tern_migration_result<M: Migration + ?Sized>(
-        self,
-        migration: &M,
-    ) -> TernResult<()> {
+impl<T, E: Display> ResultWithId<T> for Result<T, E> {
+    fn map_err_id(self, id: &MigrationId) -> TernResult<T> {
         match self {
-            Err(e) => Err(Error::ExecuteMigration(
-                Box::new(e),
-                migration.migration_id(),
-                migration.no_tx(),
-            )),
-            _ => Ok(()),
-        }
-    }
-
-    fn tern_result(self) -> TernResult<T> {
-        match self {
+            Err(e) => Err(TernError::op(e, id)),
             Ok(v) => Ok(v),
-            Err(e) => Err(Error::Execute(Box::new(e))),
-        }
-    }
-
-    fn tern_migration_result<M: Migration + ?Sized>(
-        self,
-        migration: &M,
-    ) -> TernResult<T> {
-        match self {
-            Ok(v) => Ok(v),
-            Err(e) => Err(Error::ExecuteMigration(
-                Box::new(e),
-                migration.migration_id(),
-                migration.no_tx(),
-            )),
-        }
-    }
-
-    fn with_report(self, migrations: &[MigrationResult]) -> TernResult<T> {
-        match self {
-            Ok(v) => Ok(v),
-            Err(e) => Err(Error::Partial {
-                source: Box::new(e),
-                report: Report::new(migrations.to_vec()),
-            }),
         }
     }
 }

@@ -1,7 +1,8 @@
 .DS_Store
 !.github/
 target/
-.dir-locals.el
+!.dir-locals.el
+!.envrc
+!.rustfmt.toml
+!.taplo.toml
 .direnv/
-.envrc
-Makefile.toml

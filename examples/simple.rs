@@ -1,17 +1,21 @@
-use tern::App;
+use simplelog::{Config, LevelFilter, SimpleLogger};
+use tern::TernCli;
 
-pub mod simple;
-use simple::ExampleOptions;
+pub mod simple_lib;
+use simple_lib::SimpleOptions;
 
 #[tokio::main]
 async fn main() {
-    let mut env = env_logger::Builder::from_default_env();
-    env.filter(None, log::LevelFilter::Info).init();
+    let _ = SimpleLogger::init(LevelFilter::Debug, Config::default());
 
-    let app = App::new(ExampleOptions);
+    let app =
+        TernCli::new::<SimpleOptions>().await.expect("could not create app");
 
-    if let Err(e) = app.run().await {
-        log::error!("{e}");
-        std::process::exit(1);
+    match app.run().await {
+        Ok(completed) => completed.into_iter().for_each(|v| println!("{v}")),
+        Err(e) => {
+            println!("{e}");
+            std::process::exit(1);
+        },
     }
 }
