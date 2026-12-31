@@ -1,6 +1,6 @@
 # tern
 
-[![Build status](https://github.com/quasi-coherent/tern/actions/workflows/ci.yaml/badge.svg?branch=master)](https://github.com/quasi-coherent/tern/actions/workflows/ci.yaml)
+[![Build status](https://github.com/quasi-coherent/tern/actions/workflows/ci.yml/badge.svg)](https://github.com/quasi-coherent/tern/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/tern)][tern-cratesio]
 [![Documentation](https://docs.rs/tern/badge.svg)][tern-docsrs]
 
