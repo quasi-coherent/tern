@@ -55,7 +55,7 @@ This project is licensed under either of:
 
 [disc]: https://github.com/quasi-coherent/tern
 [iss]: https://github.com/quasi-coherent/tern
-[tern-cratesio]: https://crates.io/crates/tern
-[tern-docsrs]: https://docs.rs/tern/latest/tern/
+[tern-cratesio]: https://crates.io/crates/tern/4.0.0-rc1
+[tern-docsrs]: https://docs.rs/tern/4.0.0-rc1/tern/
 [tern-wiki]: https://en.wikipedia.org/wiki/Elegant_tern
 [`3.1.x`]: https://github.com/quasi-coherent/tern/tree/v3.1.x
